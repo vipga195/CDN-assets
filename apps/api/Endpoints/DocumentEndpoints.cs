@@ -16,8 +16,8 @@ static class DocumentEndpoints
   {
     app.MapPost("/upload/document", async (HttpContext ctx, NpgsqlDataSource db, ImgOptions opt, OfficeConverter converter) =>
     {
-      var uid = await Auth(ctx, db);
-      if (uid is null) return Err(401, "invalid token");
+      if (await AuthWriter(ctx, db) is not { } caller) return Err(401, "invalid token");
+      var uid = caller.UserId;
 
       // Must be set before the body is read.
       ctx.Features.Get<IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = ImgOptions.MaxDocumentBytes + (1 << 20);
@@ -27,14 +27,14 @@ static class DocumentEndpoints
         return Err(400, "multipart/form-data required");
 
       var id = Guid.NewGuid();
-      var dir = UserDir(opt, uid.Value);
+      var dir = UserDir(opt, uid);
       var partPath = Path.Combine(dir, $"{id}.part");
       var previewPath = PreviewPath(dir, id);
       string? finalPath = null; // the extension is known only after detection
       string? fileName = null;
       long size = 0;
       var committed = false;
-      if (!Slots.TryEnter(uid.Value)) return Err(429, "too many uploads in progress");
+      if (!Slots.TryEnter(uid)) return Err(429, "too many uploads in progress");
       try
       {
         // Stream the body to a temp file: only the "file" part is read, never held in memory.
@@ -79,7 +79,7 @@ static class DocumentEndpoints
         await using (var pre = db.CreateCommand("SELECT used_bytes + $1 <= quota_bytes FROM users WHERE id = $2"))
         {
           pre.Parameters.AddWithValue(size);
-          pre.Parameters.AddWithValue(uid.Value);
+          pre.Parameters.AddWithValue(uid);
           if (await pre.ExecuteScalarAsync() is not true) return Err(413, "quota exceeded");
         }
 
@@ -105,7 +105,7 @@ static class DocumentEndpoints
             conn, tx))
         {
           q.Parameters.AddWithValue(charged);
-          q.Parameters.AddWithValue(uid.Value);
+          q.Parameters.AddWithValue(uid);
           if (await q.ExecuteNonQueryAsync() == 0)
           {
             if (previewBytes > 0)
@@ -123,9 +123,10 @@ static class DocumentEndpoints
         long projectId, accountId;
         await using (var pq = new NpgsqlCommand(
             "SELECT p.id, p.account_id FROM projects p JOIN accounts a ON a.id = p.account_id " +
-            "WHERE a.owner_user_id = $1 ORDER BY p.id LIMIT 1", conn, tx))
+            "WHERE a.owner_user_id = $1 AND ($2::bigint IS NULL OR p.id = $2) ORDER BY p.id LIMIT 1", conn, tx))
         {
-          pq.Parameters.AddWithValue(uid.Value);
+          pq.Parameters.AddWithValue(uid);
+          pq.Parameters.Add(new NpgsqlParameter { Value = (object?)caller.ProjectId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bigint });
           await using var pr = await pq.ExecuteReaderAsync();
           if (!await pr.ReadAsync()) return Err(500, "user has no default project");
           projectId = pr.GetInt64(0);
@@ -145,7 +146,7 @@ static class DocumentEndpoints
             "VALUES ($1, $2, $3, $4, $5, $6, $7)", conn, tx))
         {
           ins.Parameters.AddWithValue(id);
-          ins.Parameters.AddWithValue(uid.Value);
+          ins.Parameters.AddWithValue(uid);
           ins.Parameters.AddWithValue(projectId);
           ins.Parameters.AddWithValue(name);
           ins.Parameters.AddWithValue(ext);
@@ -173,14 +174,14 @@ static class DocumentEndpoints
       catch (InvalidDataException) { return Err(400, "invalid form"); }
       finally
       {
-        Slots.Exit(uid.Value);
+        Slots.Exit(uid);
         // Files are written before the DB commit; anything but a commit removes them.
         if (!committed)
           foreach (var p in new[] { partPath, finalPath, previewPath })
             if (p is not null)
               try { File.Delete(p); } catch { /* best effort */ }
       }
-    }).RequireRateLimiting("document-upload");
+    }).RequireRateLimiting("document-upload").WithMetadata(new AcceptsApiKey());
 
     app.MapGet("/documents", async (HttpContext ctx, NpgsqlDataSource db, int? limit, string? before_created, Guid? before_id) =>
     {
@@ -258,21 +259,22 @@ static class DocumentEndpoints
 
     app.MapDelete("/documents/{id:guid}", async (Guid id, HttpContext ctx, NpgsqlDataSource db, ImgOptions opt) =>
     {
-      var uid = await Auth(ctx, db);
-      if (uid is null) return Err(401, "invalid token");
+      if (await AuthWriter(ctx, db) is not { } caller) return Err(401, "invalid token");
+      var uid = caller.UserId;
 
       await using var conn = await db.OpenConnectionAsync();
       await using var tx = await conn.BeginTransactionAsync();
 
-      // The user_id condition makes other users' documents look like "not found".
+      // The conditions make other users' documents, and for a key other projects' documents, look like "not found".
       long charged, projectId;
       string ext;
       await using (var del = new NpgsqlCommand(
-          "DELETE FROM documents WHERE id = $1 AND user_id = $2 " +
+          "DELETE FROM documents WHERE id = $1 AND user_id = $2 AND ($3::bigint IS NULL OR project_id = $3) " +
           "RETURNING size_bytes + COALESCE(preview_bytes, 0), project_id, ext", conn, tx))
       {
         del.Parameters.AddWithValue(id);
-        del.Parameters.AddWithValue(uid.Value);
+        del.Parameters.AddWithValue(uid);
+        del.Parameters.Add(new NpgsqlParameter { Value = (object?)caller.ProjectId ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bigint });
         await using var r = await del.ExecuteReaderAsync();
         if (!await r.ReadAsync()) return Err(404, "not found");
         charged = r.GetInt64(0);
@@ -284,7 +286,7 @@ static class DocumentEndpoints
           "UPDATE users SET used_bytes = GREATEST(used_bytes - $1, 0) WHERE id = $2", conn, tx))
       {
         upd.Parameters.AddWithValue(charged);
-        upd.Parameters.AddWithValue(uid.Value);
+        upd.Parameters.AddWithValue(uid);
         await upd.ExecuteNonQueryAsync();
       }
 
@@ -299,13 +301,13 @@ static class DocumentEndpoints
       await tx.CommitAsync();
 
       // File removal after commit: a failure leaves an orphan file, never a row pointing to a missing file.
-      var dir = UserDir(opt, uid.Value);
+      var dir = UserDir(opt, uid);
       foreach (var p in new[] { Path.Combine(dir, $"{id}.{ext}"), PreviewPath(dir, id) })
         try { File.Delete(p); }
         catch (Exception e) { app.Logger.LogWarning(e, "could not delete file for document {Id}", id); }
 
       return Results.NoContent();
-    });
+    }).WithMetadata(new AcceptsApiKey());
   }
 
   readonly record struct Doc(long UserId, string FileName, string Ext, bool HasPreview);
