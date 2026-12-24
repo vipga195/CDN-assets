@@ -9,6 +9,7 @@ using static ImageEndpoints;
 using static VideoEndpoints;
 using static DocumentEndpoints;
 using static MeEndpoints;
+using static ApiKeyEndpoints;
 using static CmsEndpoints;
 using static EntryEndpoints;
 using System.Threading.RateLimiting;
@@ -70,6 +71,7 @@ app.MapGet("/healthz", () => "ok");
 
 app.MapAuth();
 app.MapMe();
+app.MapApiKeys();
 app.MapImages();
 app.MapVideos();
 app.MapDocuments();
