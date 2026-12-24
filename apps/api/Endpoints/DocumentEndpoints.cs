@@ -106,7 +106,18 @@ static class DocumentEndpoints
         {
           q.Parameters.AddWithValue(charged);
           q.Parameters.AddWithValue(uid.Value);
-          if (await q.ExecuteNonQueryAsync() == 0) return Err(413, "quota exceeded"); // tx rolls back on dispose
+          if (await q.ExecuteNonQueryAsync() == 0)
+          {
+            if (previewBytes > 0)
+            {
+              // the original still fits, so keep it and drop the preview
+              previewBytes = null;
+              charged = size;
+              q.Parameters[0].Value = charged;
+              if (await q.ExecuteNonQueryAsync() == 0) return Err(413, "quota exceeded"); // tx rolls back on dispose
+            }
+            else return Err(413, "quota exceeded"); // tx rolls back on dispose
+          }
         }
 
         long projectId, accountId;
@@ -144,6 +155,8 @@ static class DocumentEndpoints
         }
         await tx.CommitAsync();
         committed = true;
+
+        if (previewBytes is null) { try { File.Delete(previewPath); } catch (Exception e) { app.Logger.LogWarning(e, "could not delete preview for document {Id}", id); } }
 
         return Results.Json(new
         {
