@@ -7,7 +7,9 @@ using static AdminEndpoints;
 using static AuthEndpoints;
 using static ImageEndpoints;
 using static VideoEndpoints;
+using static DocumentEndpoints;
 using static MeEndpoints;
+using static ApiKeyEndpoints;
 using static CmsEndpoints;
 using static EntryEndpoints;
 using System.Threading.RateLimiting;
@@ -28,6 +30,7 @@ builder.Services.AddSingleton(NpgsqlDataSource.Create(connStr));
 builder.Services.AddSingleton<UserEvents>();
 builder.Services.AddSingleton<ImgOptions>();
 builder.Services.AddSingleton<ImgproxySigner>();
+builder.Services.AddSingleton<OfficeConverter>();
 builder.Services.AddHostedService<OrphanSweeper>();
 
 builder.Services.AddRateLimiter(o =>
@@ -44,6 +47,12 @@ builder.Services.AddRateLimiter(o =>
     c.PermitLimit = 2;
     c.QueueLimit = 5;
     c.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+  });
+  o.AddConcurrencyLimiter("document-upload", c =>
+  {
+    // No queue: waiting plus converting must stay under the proxy timeouts.
+    c.PermitLimit = 6;
+    c.QueueLimit = 0;
   });
 });
 
@@ -62,8 +71,10 @@ app.MapGet("/healthz", () => "ok");
 
 app.MapAuth();
 app.MapMe();
+app.MapApiKeys();
 app.MapImages();
 app.MapVideos();
+app.MapDocuments();
 app.MapAdmin();
 app.MapCms();
 app.MapEntries();

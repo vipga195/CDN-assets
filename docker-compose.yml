@@ -42,6 +42,7 @@ services:
       IMGPROXY_KEY: ${IMGPROXY_KEY}
       IMGPROXY_SALT: ${IMGPROXY_SALT}
       UPLOAD_DIR: /data/uploads
+      OFFICE_CONVERTER_URL: http://office-converter:3000
     volumes:
       - type: bind
         source: "/Volumes/Media 1/imgcdn-uploads"
@@ -51,7 +52,37 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-  
+    networks: [default, office]
+
+  # Optional (profile office). Started by a separate non-fatal deploy step; api works without it.
+  office-converter:
+    profiles: [office]
+    image: gotenberg/gotenberg:9.16.0-libreoffice@sha256:688e1574bc4506aef9d4b9dafbbbbdee33f5e6e8b8684e212559675f67a38467
+    environment:
+      API_TIMEOUT: 50s
+      API_BODY_LIMIT: 25MB
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+      LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+      LIBREOFFICE_MAX_QUEUE_SIZE: "2"
+      XDG_CACHE_HOME: /tmp/.cache
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    networks: [office]
+
   admin:
     build:
       context: ./apps/admin
@@ -81,6 +112,10 @@ networks:
   cloudflare:
     external: true
     name: cloudflare_default
+  # no internet; only api and office-converter join
+  # before changing this network, run: docker compose --profile office rm -sf office-converter
+  office:
+    internal: true
 
 volumes:
   pgdata:

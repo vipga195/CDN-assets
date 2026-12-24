@@ -35,6 +35,12 @@ jobs:
       - name: Restart nginx
         working-directory: ${{ env.STACK_DIR }}
         run: docker compose -f docker-compose.yml -f compose.homelab.yml restart nginx
+      # Optional service: a converter that cannot start must not fail the deploy (uploads then have no preview).
+      - name: Start office converter
+        continue-on-error: true
+        timeout-minutes: 10
+        working-directory: ${{ env.STACK_DIR }}
+        run: docker compose --profile office -f docker-compose.yml -f compose.homelab.yml up -d --wait --no-deps office-converter
       - name: Prune dangling images
         if: always()
         run: |
