@@ -10,6 +10,7 @@ export default async function AppTopbar() {
     { href: '/content-model', label: 'Content model' },
     { href: '/content', label: 'Content' },
     { href: '/assets', label: 'Media' },
+    { href: '/documents', label: 'Tài liệu' },
     ...(me?.role === 'admin' ? [{ href: '/users', label: 'Users' }] : []),
     { href: '/docs', label: 'Docs' },
   ]

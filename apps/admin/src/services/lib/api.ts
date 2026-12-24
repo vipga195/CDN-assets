@@ -75,6 +75,34 @@ export async function getImages(
   }
 }
 
+export type Doc = { id: string; filename: string; ext: string; size_bytes: number; has_preview: boolean; created_at: string }
+
+// Returns null when there is no cookie or the API call fails.
+export async function getDocuments(
+  cursor?: { created: string; id: string },
+): Promise<{ items: Doc[]; total: number } | null> {
+  const token = (await cookies()).get(COOKIE)?.value
+  if (!token) return null
+  const q = new URLSearchParams({ limit: String(PAGE_SIZE) })
+  if (cursor) {
+    q.set('before_created', cursor.created)
+    q.set('before_id', cursor.id)
+  }
+  try {
+    const res = await fetch(`${API_URL}/documents?${q}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    return {
+      items: (await res.json()) as Doc[],
+      total: Number(res.headers.get('X-Total-Count') ?? 0),
+    }
+  } catch {
+    return null
+  }
+}
+
 // Returns null when there is no cookie or the API call fails.
 export async function getUsers(
   afterId?: string,
