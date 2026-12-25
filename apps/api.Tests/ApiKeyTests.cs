@@ -71,11 +71,11 @@ public class ApiKeyTests
         Assert.Equal(expected, AuthHelper.BearerToken(header));
 
     [Fact]
-    public async Task OnlyDocumentUploadAndDelete_AcceptKeys()
+    public async Task OnlyImageAndDocumentUploadAndDelete_AcceptKeys()
     {
         await using var app = BuildApp();
         var names = Routes(app).Where(r => r.AcceptsKey).Select(r => r.Name).Order(StringComparer.Ordinal);
-        Assert.Equal(["DELETE /documents/{id:guid}", "POST /upload/document"], names);
+        Assert.Equal(["DELETE /documents/{id:guid}", "DELETE /images/{id:guid}", "POST /upload", "POST /upload/document"], names);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class ApiKeyTests
     }
 
     [Fact]
-    public async Task DocumentRoutes_RefuseMalformedKey_AndLookUpWellFormedKey()
+    public async Task KeyRoutes_RefuseMalformedKey_AndLookUpWellFormedKey()
     {
         await using var app = BuildApp();
         await app.StartAsync();

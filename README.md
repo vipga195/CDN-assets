@@ -58,9 +58,9 @@ Hiện mới có test cho `UserEvents`.
 | `POST /register` | không | `{email, password}` (mật khẩu 8-72 byte) |
 | `POST /login` | không | trả `{token}` (hạn 7 ngày, `Authorization: Bearer <token>`); 403 nếu tài khoản bị khoá |
 | `GET /me` | có | `email`, `quota_bytes`, `used_bytes`, `role` |
-| `POST /upload` | có | multipart field `file`; png/jpeg theo nội dung, tối đa 20MB và 50 megapixel; 413 khi vượt quota |
+| `POST /upload` | có, hoặc API key | multipart field `file`; png/jpeg theo nội dung, tối đa 20MB và 50 megapixel; 413 khi vượt quota |
 | `GET /images` | có | 100 ảnh mới nhất của user |
-| `DELETE /images/{id}` | có | xoá ảnh, hoàn quota, xoá file |
+| `DELETE /images/{id}` | có, hoặc API key | xoá ảnh, hoàn quota, xoá file; key chỉ xoá được ảnh thuộc project của nó |
 | `GET /i/{id}?w=&fmt=` | không (biết UUID) | ảnh đã xử lý; `w` thuộc 64/128/256/512/1024/2048; `fmt` thuộc avif/webp/orig, mặc định theo `Accept` |
 | `POST /upload/document` | có, hoặc API key | multipart field `file`; chi tiết ở dòng "Tài liệu" trong Tính năng đã có |
 | `DELETE /documents/{id}` | có, hoặc API key | xoá tài liệu, hoàn quota, xoá file; key chỉ xoá được tài liệu thuộc project của nó |
@@ -96,7 +96,7 @@ curl -s -D- -o /dev/null -H 'Accept: image/avif' "localhost:8090/i/<id>?w=512"  
 
 ### API key cho server khác
 
-Key thuộc project mặc định của người tạo và không hết hạn, dùng cho server cần upload hoặc xoá tài liệu mà không có phiên đăng nhập. Key chỉ được nhận ở `POST /upload/document` và `DELETE /documents/{id}`; mọi route khác, kể cả quản lý key, vẫn cần token đăng nhập. Tài liệu upload bằng key thuộc chủ tài khoản và tính vào quota của người đó. Upload từ giao diện cũng nằm trong project mặc định, nên key xoá được cả các tài liệu đó.
+Key thuộc project mặc định của người tạo và không hết hạn, dùng cho server cần upload hoặc xoá ảnh, tài liệu mà không có phiên đăng nhập. Key chỉ được nhận ở `POST /upload`, `POST /upload/document`, `DELETE /images/{id}` và `DELETE /documents/{id}`; mọi route khác, kể cả quản lý key, vẫn cần token đăng nhập. Ảnh và tài liệu upload bằng key thuộc chủ tài khoản và tính vào quota của người đó. Upload từ giao diện cũng nằm trong project mặc định, nên key xoá được cả các ảnh và tài liệu đó. Server chỉ nên dùng key của tài khoản riêng nếu không muốn nó chạm tới thư viện của người dùng.
 
 ```bash
 # Tạo key bằng token đăng nhập, rồi cất giá trị `key` vào nơi lưu secret của server kia
@@ -108,7 +108,8 @@ curl -s -X DELETE localhost:8090/documents/<id> -H "Authorization: Bearer $CDN_A
 
 - Key sai, đã thu hồi, thiếu quyền `write` hoặc của tài khoản bị khoá đều trả 401. Đổi mật khẩu không thu hồi key; mở khoá tài khoản thì key chưa thu hồi dùng lại được.
 - `last_used_at` được cập nhật tối đa 5 phút một lần.
-- Giới hạn: 20 request/giây mỗi IP (nginx; burst 10 khi upload, 40 khi xoá), 2 upload tài liệu đồng thời cho mỗi IP (nginx) và mỗi user (API), 6 cho toàn hệ thống; quá thì trả 429. Server gọi nên xếp hàng và thử lại khi gặp 429.
+- Giới hạn khi upload ảnh: 3 kết nối đồng thời cho mỗi IP (nginx, đếm chung với tài liệu), 8 cho toàn hệ thống (API, thêm 20 chờ); quá thì trả 429.
+- Giới hạn cho tài liệu: 20 request/giây mỗi IP (nginx; burst 10 khi upload, 40 khi xoá), 2 upload tài liệu đồng thời cho mỗi IP (nginx) và mỗi user (API), 6 cho toàn hệ thống; quá thì trả 429. Server gọi nên xếp hàng và thử lại khi gặp 429.
 - Chưa có giới hạn tốc độ hay băng thông riêng cho từng key.
 
 ### Tạo tài khoản admin đầu tiên
@@ -145,7 +146,7 @@ Script upload từng ảnh, tải bản gốc/webp/avif ở chiều rộng `W`, 
 - Xoá ảnh hoàn quota, script đo.
 - Vai trò admin (`users.role`, `users.disabled`), `/admin/users`, khoá/mở user (bước B).
 - Giao diện admin (`apps/admin`, Next.js, chạy container riêng qua nginx `/admin/`): đăng nhập bằng cookie httpOnly, thư viện ảnh (upload, copy link, xoá, quota), cập nhật quota/khoá user theo thời gian thực (SSE), trang Users cho admin (đổi quota, khoá/mở user) (bước C-F).
-- Schema nhiều tenant (migration 002): gói > account > project > thành viên, API key, alias, ảnh nháp/xuất bản. API mới dùng account/project mặc định cho mỗi user; chưa có endpoint cho project hay thành viên; API key mới dùng được cho tài liệu (xem mục API key).
+- Schema nhiều tenant (migration 002): gói > account > project > thành viên, API key, alias, ảnh nháp/xuất bản. API mới dùng account/project mặc định cho mỗi user; chưa có endpoint cho project hay thành viên; API key mới dùng được cho ảnh và tài liệu (xem mục API key).
 - CMS (migration 003): content type, entry nháp/publish, màn hình `/content-model` và `/content` trong admin. Migration 003 chạy bằng tay trên DB đã có dữ liệu, giống 002 (xem Lưu ý vận hành).
 - Video (migration 004): bảng `videos` riêng, chỉ nhận mp4 (≤ 100 MiB, tối đa 4K). Endpoint: `POST /upload/video` (multipart, field `file`), `GET /v/{id}` (công khai theo UUID, hỗ trợ Range), `DELETE /videos/{id}`. File lưu ở `{UPLOAD_DIR}/videos/{userId}/{id}.mp4` (đổi bằng `VIDEO_DIR`), OrphanSweeper không quét thư mục này. Chạy migration bằng tay (sao lưu trước): `docker compose exec -T postgres psql -U imgcdn -d imgcdn -v ON_ERROR_STOP=1 < infra/db/migrations/004_videos.sql`, rồi `docker compose up -d --build api` và reload nginx.
 - Tài liệu (migration 005): bảng `documents` riêng, nhận pdf, doc, docx, xls, xlsx, ppt, pptx (≤ 20 MiB). Endpoint: `POST /upload/document` (multipart, field `file`), `GET /documents` (phân trang như `/images`), `GET /d/{id}` (công khai theo UUID, chỉ trả PDF), `GET /d/{id}/download` (bản gốc), `DELETE /documents/{id}`. File Office được chuyển sang PDF lúc upload bằng `office-converter` (Gotenberg, profile `office`, không bắt buộc); chuyển đổi lỗi, hoặc quota chỉ còn đủ cho bản gốc, thì vẫn giữ bản gốc, không có bản xem trước. File lưu ở `{UPLOAD_DIR}/documents/{userId}/` (đổi bằng `DOCUMENT_DIR`), OrphanSweeper không quét thư mục này. Chạy migration bằng tay (sao lưu trước): `docker compose exec -T postgres psql -U imgcdn -d imgcdn -v ON_ERROR_STOP=1 < infra/db/migrations/005_documents.sql`.
